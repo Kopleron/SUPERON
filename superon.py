@@ -2,11 +2,25 @@ import tkinter as tk
 
 window = tk.Tk()
 window.title("SUPERON")
-window.geometry("360x220")
+window.geometry("360x300")
 window.configure(bg="light yellow")
 window.attributes("-topmost", True)
 task = tk.Label(window, text="לקרוא מאמר לקורס", font=("Arial", 16, "bold"), bg="light yellow")
 task.pack(pady=15)
+def add_task():
+    task.config(text=entry.get())
+    with open("task.txt", "w", encoding="utf-8") as f:
+        f.write(entry.get())
+
+try:
+    with open("task.txt", encoding="utf-8") as f:
+        task.config(text=f.read())
+except FileNotFoundError:
+    pass
+
+entry = tk.Entry(window, width=30, justify="right")
+entry.pack()
+tk.Button(window, text="הוסף משימה", command=add_task).pack(pady=5)
 clock = tk.Canvas(window, width=120, height=120, bg="light yellow", highlightthickness=0)
 clock.pack(side="left", padx=20)
 clock.create_oval(10, 20, 110, 112, fill="tomato", outline="")
