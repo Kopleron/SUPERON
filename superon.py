@@ -2,6 +2,7 @@
 import json
 import os
 import random
+import re
 import tkinter as tk
 from datetime import date, datetime, timedelta
 from tkinter import messagebox, ttk
@@ -11,6 +12,8 @@ DATA_FILE = os.path.join(FOLDER, "superon_data.json")
 OLD_FILE = os.path.join(FOLDER, "tasks.txt")
 
 BG = "light yellow"
+WORK_MINUTES = 25
+BREAK_MINUTES = 5
 DAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"]
 TIPS = {
     "קריאה": ["קרא רק כותרות, וכתוב שאלה אחת", "קרא רק את הפסקה הראשונה"],
@@ -49,6 +52,19 @@ def save_data():
 def new_task(name, course, kind, importance, complexity, due):
     return {"name": name, "course": course, "kind": kind, "importance": importance,
             "complexity": complexity, "due": due, "done": ""}
+
+
+def fix_time(text):
+    parts = re.findall(r"\d+", text)
+    if len(parts) == 1 and len(parts[0]) > 2:
+        parts = [parts[0][:-2], parts[0][-2:]]
+    if not parts:
+        return ""
+    hour = int(parts[0])
+    minute = int(parts[1]) if len(parts) > 1 else 0
+    if hour > 23 or minute > 59:
+        return text.strip()
+    return "%02d:%02d" % (hour, minute)
 
 
 # ---------- סדר עדיפויות ----------
@@ -159,7 +175,9 @@ def course_window(course):
         for item in data["tasks"]:
             if item["course"] == course["name"]:
                 item["course"] = new
-        course["name"], course["day"], course["time"] = new, day.get(), hour.get().strip()
+        course["name"], course["day"], course["time"] = new, day.get(), fix_time(hour.get())
+        hour.delete(0, "end")
+        hour.insert(0, course["time"])
         save_data()
         refresh()
 
@@ -230,13 +248,24 @@ def main_window():
 def fill_home():
     for widget in home.winfo_children():
         widget.destroy()
-    tk.Label(home, text="המערכת שלי", bg=BG, font=("Arial", 16, "bold")).pack()
-    order = sorted(data["courses"], key=lambda c: (DAYS.index(c["day"]) if c["day"] in DAYS else 7, c["time"]))
-    for course in order:
-        when = (course["day"] + " " + course["time"]).strip() or "ללא יום"
-        text = when + "  |  " + course["name"] + "  |  פתוחות: " + str(len(open_tasks(course["name"])))
-        tk.Button(home, text=text, width=46, command=lambda c=course: course_window(c)).pack(pady=2)
-    tk.Button(home, text="+ משימה", command=add_window).pack(pady=8)
+    tk.Label(home, text="המערכת שלי", bg=BG, font=("Arial", 16, "bold")).pack(pady=(0, 8))
+    table = tk.Frame(home, bg=BG)
+    table.pack()
+    # העמודות מסודרות מימין לשמאל
+    for column, text in enumerate(["פתוחות", "קורס", "שעה", "יום"]):
+        tk.Label(table, text=text, bg=BG, font=("Arial", 11, "bold")).grid(row=0, column=column, padx=8)
+
+    def order(course):
+        day = DAYS.index(course["day"]) if course["day"] in DAYS else 7
+        return day, fix_time(course["time"])
+
+    for row, course in enumerate(sorted(data["courses"], key=order), start=1):
+        tk.Label(table, text=str(len(open_tasks(course["name"]))), bg=BG).grid(row=row, column=0)
+        tk.Button(table, text=course["name"], width=28,
+                  command=lambda c=course: course_window(c)).grid(row=row, column=1, pady=2)
+        tk.Label(table, text=fix_time(course["time"]), bg=BG).grid(row=row, column=2, padx=8)
+        tk.Label(table, text=course["day"], bg=BG).grid(row=row, column=3, padx=8)
+    tk.Button(home, text="+ משימה", command=add_window).pack(pady=10)
 
 
 # ---------- הפתק ----------
@@ -287,12 +316,10 @@ def draw_tomato():
     clock.create_text(70, 82, text=str(minutes), font=("Arial", 26, "bold"), fill="black")
 
 
-def set_length(*args):
+def reset_timer():
     global total_seconds, seconds_left
-    if not running and not on_break:
-        total_seconds = seconds_left = int(length.get()) * 60
-        start_button.config(text="התחל")
-        draw_tomato()
+    total_seconds = seconds_left = WORK_MINUTES * 60
+    draw_tomato()
 
 
 def start_stop():
@@ -318,7 +345,7 @@ def tick():
 
 
 def finish_round():
-    global running, on_break, rounds, total_seconds, seconds_left
+    global running
     running = False
     window.bell()
     window.deiconify()
@@ -326,23 +353,55 @@ def finish_round():
         back_to_work()
         start_button.config(text="ממשיכים")
         return
-    rounds += 1
+    reset_timer()
+    start_button.config(text="התחל")
+    ask_next()
+
+
+def ask_next():
+    global question
+    question = tk.Toplevel(window, bg=BG, padx=25, pady=15)
+    question.title("SUPERON")
+    question.attributes("-topmost", True)
+    tk.Label(question, text="כל הכבוד! מה עכשיו?", bg=BG, font=("Arial", 14, "bold")).pack(pady=(0, 10))
+    tk.Button(question, text="עוד %d דקות" % WORK_MINUTES, width=18, command=another_round).pack(pady=3)
+    tk.Button(question, text="הפסקה של %d דקות" % BREAK_MINUTES, width=18, command=start_break).pack(pady=3)
+
+
+def close_question():
+    global question
+    if question and question.winfo_exists():
+        question.destroy()
+    question = None
+
+
+def another_round():
+    close_question()
+    if not running:
+        start_stop()
+
+
+def start_break():
+    global on_break, total_seconds, seconds_left
+    close_question()
+    if running:
+        return
     on_break = True
-    long_break = rounds % 4 == 0
-    total_seconds = seconds_left = (15 if long_break else 5) * 60
+    total_seconds = seconds_left = BREAK_MINUTES * 60
     tip.config(text=random.choice(BREAK_TIPS))
-    start_button.config(text="התחל הפסקה")
     skip_button.pack(side="right", padx=3)
-    draw_tomato()
+    start_stop()
 
 
 def back_to_work():
     global running, on_break, shown
+    close_question()
     running = False
     on_break = False
     shown = None
     skip_button.pack_forget()
-    set_length()
+    start_button.config(text="התחל")
+    reset_timer()
     show_task()
 
 
@@ -362,8 +421,8 @@ window.attributes("-topmost", True)
 data = load_data()
 save_data()
 pages, home, shown = [], None, None
-running, on_break, rounds = False, False, 0
-total_seconds = seconds_left = 20 * 60
+running, on_break, question = False, False, None
+total_seconds = seconds_left = WORK_MINUTES * 60
 end_time = datetime.now()
 
 title = tk.Label(window, bg=BG, font=("Arial", 16, "bold"), wraplength=320)
@@ -387,11 +446,6 @@ skip_button = tk.Button(buttons, text="דלג על ההפסקה", command=back_t
 
 bottom = tk.Frame(window, bg=BG)
 bottom.pack(pady=5)
-tk.Label(bottom, text="דקות", bg=BG).pack(side="right")
-length = ttk.Combobox(bottom, values=["5", "10", "15", "20"], state="readonly", width=4)
-length.set("20")
-length.bind("<<ComboboxSelected>>", set_length)
-length.pack(side="right", padx=4)
 tk.Button(bottom, text="+ משימה", command=add_window).pack(side="right", padx=3)
 tk.Button(bottom, text="כל המשימות", command=main_window).pack(side="right", padx=3)
 
