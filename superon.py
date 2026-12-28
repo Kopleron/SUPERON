@@ -7,16 +7,24 @@ window.configure(bg="light yellow")
 window.attributes("-topmost", True)
 task = tk.Label(window, text="לקרוא מאמר לקורס", font=("Arial", 16, "bold"), bg="light yellow")
 task.pack(pady=15)
-def add_task():
-    task.config(text=entry.get())
-    with open("task.txt", "w", encoding="utf-8") as f:
-        f.write(entry.get())
+def show_top():
+    try:
+        with open("tasks.txt", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return
+    if lines:
+        best = max(lines, key=lambda line: int(line.split("|")[0]))
+        task.config(text=best.split("|", 1)[1])
 
-try:
-    with open("task.txt", encoding="utf-8") as f:
-        task.config(text=f.read())
-except FileNotFoundError:
-    pass
+def add_task():
+    if entry.get():
+        with open("tasks.txt", "a", encoding="utf-8") as f:
+            f.write(str(importance.get()) + "|" + entry.get() + "\n")
+        entry.delete(0, "end")
+        show_top()
+
+show_top()
 
 entry = tk.Entry(window, width=30, justify="right")
 entry.pack()
