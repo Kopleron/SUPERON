@@ -2,7 +2,7 @@ import tkinter as tk
 
 window = tk.Tk()
 window.title("SUPERON")
-window.geometry("360x300")
+window.geometry("360x380")
 window.configure(bg="light yellow")
 window.attributes("-topmost", True)
 task = tk.Label(window, text="לקרוא מאמר לקורס", font=("Arial", 16, "bold"), bg="light yellow")
@@ -21,6 +21,8 @@ except FileNotFoundError:
 entry = tk.Entry(window, width=30, justify="right")
 entry.pack()
 tk.Button(window, text="הוסף משימה", command=add_task).pack(pady=5)
+importance = tk.Scale(window, from_=1, to=7, orient="horizontal", label="חשיבות", bg="light yellow")
+importance.pack()
 clock = tk.Canvas(window, width=120, height=120, bg="light yellow", highlightthickness=0)
 clock.pack(side="left", padx=20)
 clock.create_oval(10, 20, 110, 112, fill="tomato", outline="")
