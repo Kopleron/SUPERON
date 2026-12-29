@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Neon Pong</title>
+<meta name="claude:search" content="Neon Pong is an arcade game in the browser, a mix of Pong and Snake. A glowing dot with a light trail returns the green ball and avoids the red ones. Play alone against the computer or two players on one keyboard, cyan against orange, on a dark neon arena.">
+<meta name="description" content="Pong meets Snake in a neon arena. Play against the computer or a friend.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { --cyan: #35d6ff; --orange: #ff9a1a; --ink: #eaf6ff; --gray: #8ba0b2; --bg: #03070c; color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); overflow: hidden; }
+body, button { font-family: Bahnschrift, "DIN Alternate", "Avenir Next", "Segoe UI", Roboto, sans-serif; font-weight: 700; }
+body { display: grid; place-items: center; height: 100dvh; }
+canvas { display: block; touch-action: none; }
+.panel { position: fixed; inset: 0; display: flex; overflow: auto; padding: 16px; background: #03070ccc; text-align: center; }
+.panel[hidden] { display: none; }
+.panel > div { margin: auto; width: 100%; max-width: 620px; }
+h1, h2 { margin: 0 0 .35em; line-height: 1; }
+h1 { font-size: clamp(42px, 12vmin, 92px); }
+h2 { font-size: clamp(32px, 9vmin, 60px); }
+.cyan { color: var(--cyan); text-shadow: 0 0 24px var(--cyan); }
+.orange { color: var(--orange); text-shadow: 0 0 24px var(--orange); }
+.row { display: flex; justify-content: center; gap: 10px; margin: 12px 0; }
+button { flex: 1; min-height: 46px; padding: 8px 10px; font-size: 17px; color: var(--gray); background: #0a1420;
+  border: 2px solid #24384a; border-radius: 8px; cursor: pointer; touch-action: manipulation; }
+button:hover { color: var(--ink); }
+button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+button[aria-pressed=true] { color: var(--ink); border-color: var(--cyan); box-shadow: 0 0 16px #35d6ff66; }
+button.go { color: var(--bg); background: var(--orange); border-color: var(--orange); box-shadow: 0 0 24px #ff9a1a77; font-size: 21px; }
+p { margin: 8px 0; font-size: 15px; line-height: 1.45; color: var(--gray); }
+.green { color: #39ff6a; } .red { color: #ff5a70; }
+</style>
+</head>
+<body>
+<canvas id="arena" aria-label="Neon Pong arena"></canvas>
+
+<div class="panel" id="menu"><div>
+  <h1><span class="cyan">NEON</span> <span class="orange">PONG</span></h1>
+  <div class="row" id="modes" role="group" aria-label="Players">
+    <button data-players="1">VS COMPUTER</button><button data-players="2">2 PLAYERS</button>
+  </div>
+  <div class="row" id="levels" role="group" aria-label="Difficulty">
+    <button data-level="0">EASY</button><button data-level="1">MEDIUM</button><button data-level="2">HARD</button>
+  </div>
+  <div class="row"><button class="go" id="start">START</button></div>
+  <p><span class="green">Green ball: return it and score.</span> <span class="red">Red ball: do not touch.</span></p>
+  <p>Your light trail is the paddle. First to 10 wins, and every point speeds up the game.</p>
+  <p id="controls"></p>
+</div></div>
+
+<div class="panel" id="stop" hidden><div>
+  <h2 id="stopTitle"></h2>
+  <div class="row"><button class="go" id="resume"></button><button id="toMenu">MENU</button></div>
+</div></div>
+
+<script>
+// גרסת הדפדפן של pong.py. אותם חוקים ואותם מספרים.
+const WIDTH = 1000, HEIGHT = 640, TOP = 80, CELL = 20;
+const WIN_SCORE = 10, TEMPO_STEP = 0.07, RALLY_SPEED_UP = 1.04, MAX_ANGLE = 50 * Math.PI / 180;
+const BALL_R = 9, TRAIL_R = 5, HEAD_R = 9;
+const LEFT = 0, RIGHT = 1;                 // תכלת משמאל, כתום מימין
+const TEAMS = [{ name: 'CYAN', color: '#35d6ff', light: '#8be6ff' }, { name: 'ORANGE', color: '#ff9a1a', light: '#ffc880' }];
+const ZONES = [[40, 440], [560, 960]], Y_MIN = TOP + CELL, Y_MAX = HEIGHT - CELL, HOME_X = [100, 900];
+const GREEN = '#39ff6a', RED = '#ff1f3d', WHITE = '#eaf6ff', GRAY = '#6f8699', DARK = '#03070c';
+const LEVELS = [
+  { name: 'EASY', ball: 270, maxBall: 440, speed: 350, trail: 200, aiError: 95, dodge: 0.7, redEvery: [6, 10], burstEvery: [16, 23], burst: [3, 2] },
+  { name: 'MEDIUM', ball: 330, maxBall: 540, speed: 410, trail: 170, aiError: 72, dodge: 0.85, redEvery: [4, 7], burstEvery: [12, 18], burst: [4, 4] },
+  { name: 'HARD', ball: 390, maxBall: 650, speed: 480, trail: 140, aiError: 50, dodge: 0.95, redEvery: [2.5, 5], burstEvery: [9, 14], burst: [5, 6] },
+];
+const DIRS = { Up: [0, -1], Down: [0, 1], Left: [-1, 0], Right: [1, 0] };
+const rand = (a, b) => a + Math.random() * (b - a);
+const coin = () => Math.random() < 0.5 ? -1 : 1;
+
+// ---------- לוגיקת המשחק ----------
+
+class Snake {
+  constructor(side, level) {
+    this.side = side; this.speed = level.speed; this.length = level.trail;
+    this.x = HOME_X[side]; this.y = 340;
+    this.dir = DIRS.Up;
+    this.queue = [];                       // פניות שמחכות לקו הרשת הבא
+    this.toGrid = 0;
+    this.corners = [[this.x, this.y + this.length]];
+  }
+  steer(turn) {
+    const last = this.queue.at(-1) || this.dir;
+    if (turn === last || this.queue.length > 3) return;
+    // אין היפוך במקום: פרסה של שתי פניות ישרות
+    if (turn[0] === -last[0] && turn[1] === -last[1]) this.queue.push(this.sideStep(last));
+    this.queue.push(turn);
+  }
+  sideStep(dir) {
+    if (dir[0]) return this.y < (Y_MIN + Y_MAX) / 2 ? DIRS.Down : DIRS.Up;
+    const inward = this.side === LEFT ? 1 : -1;
+    const far = (this.x - HOME_X[this.side]) * inward >= CELL;
+    return (far ? -inward : inward) > 0 ? DIRS.Right : DIRS.Left;
+  }
+  blocked() {
+    const x = this.x + this.dir[0] * CELL, y = this.y + this.dir[1] * CELL, [low, high] = ZONES[this.side];
+    return x < low || x > high || y < Y_MIN || y > Y_MAX;
+  }
+  move(distance) {
+    while (distance > 0) {
+      if (this.toGrid <= 1e-6) {
+        this.x = Math.round(this.x / CELL) * CELL; this.y = Math.round(this.y / CELL) * CELL;
+        if (this.queue.length) { this.dir = this.queue.shift(); this.corners.unshift([this.x, this.y]); }
+        if (this.blocked()) { if (this.queue.length) continue; break; }
+        this.toGrid = CELL;
+      }
+      const step = Math.min(distance, this.toGrid);
+      this.x += this.dir[0] * step; this.y += this.dir[1] * step;
+      this.toGrid -= step; distance -= step;
+    }
+    this.trim();
+  }
+  trim() {
+    let left = this.length, x = this.x, y = this.y;
+    for (let i = 0; i < this.corners.length; i++) {
+      const [cx, cy] = this.corners[i], part = Math.abs(cx - x) + Math.abs(cy - y);
+      if (part >= left) {
+        const k = left / part;
+        this.corners.splice(i, Infinity, [x + (cx - x) * k, y + (cy - y) * k]);
+        return;
+      }
+      left -= part; x = cx; y = cy;
+    }
+  }
+  path() { return [[this.x, this.y], ...this.corners]; }
+  hit(x, y) {                              // null אם אין מגע, אחרת 1- עד 1 לפי מקום הפגיעה
+    if (Math.hypot(x - this.x, y - this.y) < HEAD_R + BALL_R) return (y - this.y) / (HEAD_R + BALL_R);
+    const pad = TRAIL_R + BALL_R, points = this.path();
+    for (let i = 1; i < points.length; i++) {
+      const [x1, y1] = points[i - 1], [x2, y2] = points[i];
+      if (x > Math.min(x1, x2) - pad && x < Math.max(x1, x2) + pad && y > Math.min(y1, y2) - pad && y < Math.max(y1, y2) + pad) {
+        if (Math.abs(y1 - y2) < 1) return y > y1 ? 0.7 : -0.7;
+        return (y - (y1 + y2) / 2) / (Math.abs(y1 - y2) / 2 + pad);
+      }
+    }
+    return null;
+  }
+}
+
+class Game {
+  constructor(level, computer) {
+    this.level = level; this.computer = computer;
+    this.score = [0, 0]; this.snakes = [new Snake(LEFT, level), new Snake(RIGHT, level)];
+    this.balls = []; this.sparks = []; this.flash = [0, 0]; this.winner = null;
+    this.message = { text: '', color: WHITE, time: 0 };
+    this.redTimer = rand(...level.redEvery); this.burstTimer = rand(...level.burstEvery);
+    this.ai = {};
+    this.addBall(GREEN, coin(), 1.2);
+  }
+  get tempo() { return 1 + TEMPO_STEP * (this.score[0] + this.score[1]); }
+  addBall(color, direction, delay) {
+    const speed = this.level.ball * (color === RED ? 0.8 : 1), angle = rand(-0.6, 0.6);
+    this.balls.push({ color, delay, x: WIDTH / 2, y: rand(TOP + 80, HEIGHT - 80), vx: Math.cos(angle) * speed * direction, vy: Math.sin(angle) * speed });
+  }
+  say(text, color = WHITE) { this.message = { text, color, time: 1.5 }; }
+  update(dt) {
+    this.message.time -= dt;
+    this.flash = this.flash.map(f => Math.max(0, f - dt));
+    for (const s of this.sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.left -= dt; }
+    this.sparks = this.sparks.filter(s => s.left > 0);
+    // צעדים קטנים, כדי שכדור מהיר לא ידלג מעל השובל
+    const steps = Math.max(1, Math.ceil(dt * this.tempo * 120)), small = dt * this.tempo / steps;
+    for (let i = 0; i < steps && this.winner === null; i++) this.step(small);
+  }
+  step(dt) {
+    if (this.computer) this.driveComputer(LEFT);
+    for (const snake of this.snakes) snake.move(snake.speed * dt);
+    this.spawn(dt);
+    for (const ball of [...this.balls]) { this.moveBall(ball, dt); if (this.winner !== null) return; }
+    if (!this.balls.some(b => b.color === GREEN)) this.addBall(GREEN, coin(), 0.9);
+  }
+  spawn(dt) {
+    if ((this.redTimer -= dt) <= 0) { this.redTimer = rand(...this.level.redEvery); this.addBall(RED, coin(), 0.5); }
+    if ((this.burstTimer -= dt) <= 0) {
+      this.burstTimer = rand(...this.level.burstEvery);
+      this.say('MULTIBALL');
+      const [greens, reds] = this.level.burst, colors = [...Array(greens).fill(GREEN), ...Array(reds).fill(RED)];
+      for (let i = colors.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [colors[i], colors[j]] = [colors[j], colors[i]];
+      }
+      const side = coin();
+      colors.forEach((color, i) => this.addBall(color, i % 2 ? side : -side, 0.8 + i * 0.45));
+    }
+  }
+  driveComputer(side) {
+    const me = this.snakes[side];
+    if (me.queue.length) return;
+    const sign = side === LEFT ? -1 : 1, half = me.length / 2, middleY = (Y_MIN + Y_MAX) / 2;
+    const arrival = b => (me.x - b.x) / b.vx;
+    const coming = this.balls.filter(b => b.vx * sign > 0 && b.delay <= 0 && (b.x - me.x) * sign < 0);
+    let target = middleY;
+    if (coming.length) {
+      const ball = coming.reduce((a, b) => arrival(b) < arrival(a) ? b : a);
+      if (this.ai.ball !== ball || this.ai.vx !== ball.vx)
+        this.ai = { ball, vx: ball.vx, offset: rand(-1, 1) * this.level.aiError, dodges: Math.random() < this.level.dodge };
+      const y = this.predictY(ball, me.x), gap = me.length * 0.75 + 40;
+      if (ball.color === GREEN) target = y + this.ai.offset;
+      else if (this.ai.dodges) target = y > middleY ? y - gap : y + gap;
+    }
+    const dy = me.dir[1] || 1;
+    if ((me.y - dy * half - target) * dy > -half / 2) me.steer(dy > 0 ? DIRS.Up : DIRS.Down);
+  }
+  predictY(ball, x) {                      // כולל קפיצות מהקירות
+    const low = TOP + BALL_R, span = HEIGHT - BALL_R - low;
+    let y = ball.y + ball.vy * (x - ball.x) / ball.vx - low;
+    y = ((y % (2 * span)) + 2 * span) % (2 * span);
+    return low + Math.min(y, 2 * span - y);
+  }
+  moveBall(ball, dt) {
+    if (ball.delay > 0) { ball.delay -= dt; return; }
+    ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+    if (ball.y < TOP + BALL_R) { ball.y = TOP + BALL_R; ball.vy = Math.abs(ball.vy); }
+    else if (ball.y > HEIGHT - BALL_R) { ball.y = HEIGHT - BALL_R; ball.vy = -Math.abs(ball.vy); }
+    // רק כדור שטס לעבר השער של השחקן פוגע בשובל שלו
+    const side = ball.vx < 0 ? LEFT : RIGHT, hit = this.snakes[side].hit(ball.x, ball.y);
+    const remove = () => this.balls.splice(this.balls.indexOf(ball), 1);
+    if (hit !== null) {
+      this.addSparks(ball.x, ball.y, ball.color, 12);
+      if (ball.color === RED) { remove(); this.say(TEAMS[side].name + ' HIT RED', RED); this.point(1 - side); }
+      else {
+        const speed = Math.min(Math.hypot(ball.vx, ball.vy) * RALLY_SPEED_UP, this.level.maxBall);
+        ball.vx = Math.cos(hit * MAX_ANGLE) * speed * (side === LEFT ? 1 : -1);
+        ball.vy = Math.sin(hit * MAX_ANGLE) * speed;
+      }
+    } else if (ball.x <= -BALL_R || ball.x >= WIDTH + BALL_R) {
+      remove();
+      if (ball.color === GREEN) { this.addSparks(ball.x, ball.y, TEAMS[1 - side].color, 30); this.point(1 - side); }
+    }
+  }
+  addSparks(x, y, color, count) {
+    for (let i = 0; i < count; i++) {
+      const a = rand(0, 2 * Math.PI), v = rand(60, 320);
+      this.sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, left: rand(0.2, 0.5), color });
+    }
+  }
+  point(side) {
+    this.score[side]++;
+    this.flash[1 - side] = 0.5;
+    if (this.score[side] >= WIN_SCORE) this.winner = side;
+  }
+}
+
+// ---------- ציור ----------
+
+const $ = id => document.getElementById(id);
+const canvas = $('arena'), ctx = canvas.getContext('2d');
+const touch = matchMedia('(pointer: coarse)').matches;
+
+function resize() {
+  const scale = Math.min(innerWidth / WIDTH, innerHeight / HEIGHT), dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.style.width = WIDTH * scale + 'px'; canvas.style.height = HEIGHT * scale + 'px';
+  canvas.width = Math.round(WIDTH * scale * dpr); canvas.height = Math.round(HEIGHT * scale * dpr);
+}
+function line(points, color, width, alpha = 1) {
+  ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width;
+  ctx.beginPath(); points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+function dot(x, y, r, color, alpha = 1) {
+  ctx.globalAlpha = alpha; ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+function glowLine(points, team, size = 1) {
+  for (const [w, a] of [[34, 0.07], [24, 0.12], [16, 0.25], [10, 0.6]]) line(points, team.color, w * size, a);
+  line(points, team.light, 4 * size);
+}
+function text(str, x, y, size, color, glow = 0) {
+  ctx.font = `700 ${size}px Bahnschrift, "DIN Alternate", "Avenir Next", "Segoe UI", Roboto, sans-serif`;
+  ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = glow;
+  ctx.fillText(str, x, y); ctx.shadowBlur = 0;
+}
+function drawBall(ball) {
+  if (ball.delay > 0.5) return;            // הכדור מופיע רק רגע לפני שהוא יוצא
+  const { x, y, color } = ball, pulse = color === RED ? 3 + 3 * Math.sin(performance.now() / 83) : 0;
+  if (ball.delay <= 0) line([[x - ball.vx * 0.09, y - ball.vy * 0.09], [x, y]], color, 6, 0.35);
+  dot(x, y, BALL_R + 10 + pulse, color, 0.13); dot(x, y, BALL_R + 4 + pulse / 2, color, 0.3); dot(x, y, BALL_R, color);
+  if (color === RED) for (const d of [-1, 1]) line([[x - 3.5, y - 3.5 * d], [x + 3.5, y + 3.5 * d]], DARK, 3);
+  else dot(x, y, 4, WHITE);
+}
+function draw() {
+  ctx.setTransform(canvas.width / WIDTH, 0, 0, canvas.height / HEIGHT, 0, 0);
+  ctx.lineCap = ctx.lineJoin = 'round'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = DARK; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  const mid = WIDTH / 2;
+  TEAMS.forEach((team, side) => {
+    const start = side * mid, goal = side ? WIDTH - 3 : 3;
+    for (let x = 0; x <= mid; x += CELL * 2) line([[start + x, TOP], [start + x, HEIGHT]], team.color, 1, 0.1);
+    for (let y = TOP; y < HEIGHT; y += CELL * 2) line([[start, y], [start + mid, y]], team.color, 1, 0.1);
+    glowLine([[goal, TOP], [goal, HEIGHT]], team, 0.5 + game.flash[side] * 5);
+  });
+  ctx.setLineDash([10, 14]); line([[mid, TOP], [mid, HEIGHT]], GRAY, 2); ctx.setLineDash([]);
+  game.snakes.forEach((snake, side) => {
+    glowLine(snake.path(), TEAMS[side]);
+    dot(snake.x, snake.y, HEAD_R + 9, TEAMS[side].color, 0.18); dot(snake.x, snake.y, HEAD_R + 4, TEAMS[side].color, 0.45);
+    dot(snake.x, snake.y, HEAD_R, TEAMS[side].light);
+  });
+  game.balls.forEach(drawBall);
+  for (const s of game.sparks) line([[s.x, s.y], [s.x - s.vx * 0.04, s.y - s.vy * 0.04]], s.color, 2, Math.min(1, s.left * 3));
+
+  ctx.fillStyle = DARK; ctx.fillRect(0, 0, WIDTH, TOP - 2);
+  line([[0, TOP - 2], [WIDTH, TOP - 2]], GRAY, 2);
+  TEAMS.forEach((team, side) => {
+    const way = side ? -1 : 1, x = side ? WIDTH : 0;
+    text(side === LEFT && game.computer ? 'COMPUTER' : team.name, x + 120 * way, 40, 28, team.color);
+    text(game.score[side], mid - 130 * way, 42, 56, team.light, 18);
+  });
+  text(touch ? '❚❚' : 'SPEED', mid, 25, 16, GRAY);
+  text('x' + game.tempo.toFixed(2), mid, 52, 25, WHITE);
+  if (state === 'play' && game.message.time > 0) text(game.message.text, mid, TOP + 45, 36, game.message.color, 18);
+}
+
+// ---------- מסכים ושליטה ----------
+
+let players = 1, level = 0, state = 'menu', last = 0;
+let game = new Game(LEVELS[1], true);
+
+function refreshMenu() {
+  for (const b of $('modes').children) b.setAttribute('aria-pressed', +b.dataset.players === players);
+  for (const b of $('levels').children) b.setAttribute('aria-pressed', +b.dataset.level === level);
+  $('controls').textContent = touch
+    ? (players === 1 ? 'Swipe anywhere to turn. You are orange.' : 'Each player swipes on their own half of the screen.') + ' Best with the phone sideways.'
+    : (players === 1 ? 'You are orange. Turn with the arrow keys or W A S D.' : 'Cyan: W A S D. Orange: arrow keys.') + ' Space pauses.';
+}
+function show(next) {
+  state = next;
+  $('menu').hidden = state !== 'menu';
+  $('stop').hidden = state !== 'pause' && state !== 'over';
+  if (state === 'pause') { $('stopTitle').textContent = 'PAUSED'; $('stopTitle').className = ''; $('resume').textContent = 'RESUME'; }
+  if (state === 'over') {
+    const name = game.computer && game.winner === LEFT ? 'COMPUTER' : TEAMS[game.winner].name;
+    $('stopTitle').textContent = name + ' WINS';
+    $('stopTitle').className = game.winner ? 'orange' : 'cyan';
+    $('resume').textContent = 'PLAY AGAIN';
+  }
+}
+function start() { game = new Game(LEVELS[level], players === 1); show('play'); }
+function resume() { state === 'over' ? start() : show('play'); }
+
+$('modes').onclick = e => { if (e.target.dataset.players) { players = +e.target.dataset.players; refreshMenu(); } };
+$('levels').onclick = e => { if (e.target.dataset.level) { level = +e.target.dataset.level; refreshMenu(); } };
+$('start').onclick = start; $('resume').onclick = resume; $('toMenu').onclick = () => show('menu');
+// אחרי לחיצת עכבר הכפתור לא נשאר בפוקוס, כדי שרווח יתחיל משחק ולא ילחץ עליו שוב
+document.addEventListener('click', e => { if (e.detail) document.activeElement?.blur(); });
+
+const KEYS = { // לפי מיקום המקש, כדי שיעבוד גם במקלדת בעברית
+  ArrowUp: ['Up', RIGHT], ArrowDown: ['Down', RIGHT], ArrowLeft: ['Left', RIGHT], ArrowRight: ['Right', RIGHT],
+  KeyW: ['Up', LEFT], KeyS: ['Down', LEFT], KeyA: ['Left', LEFT], KeyD: ['Right', LEFT],
+};
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const key = KEYS[e.code], go = e.code === 'Space' || e.code === 'Enter';
+  if (go && document.activeElement?.tagName === 'BUTTON') return;   // הכפתור שבפוקוס מטפל בזה
+  if (key || go) e.preventDefault();
+  if (e.repeat) return;
+  if (state === 'play') {
+    if (key) game.snakes[players === 2 ? key[1] : RIGHT].steer(DIRS[key[0]]);
+    else if (e.code === 'Space' || e.code === 'Escape') show('pause');
+  } else if (e.code === 'Escape') show('menu');
+  else if (go) state === 'menu' ? start() : resume();
+  else if (state === 'menu' && key) {
+    const [dx, dy] = DIRS[key[0]];
+    if (dx) players = 3 - players;
+    level = (level + dy + 3) % 3;
+    refreshMenu();
+  }
+});
+
+const swipes = new Map();                  // לכל אצבע: נקודת ההתחלה והשחקן שלה
+canvas.addEventListener('pointerdown', e => {
+  if (state !== 'play') return;
+  const box = canvas.getBoundingClientRect();
+  if ((e.clientY - box.top) / box.height < TOP / HEIGHT && e.clientY >= box.top) return show('pause');
+  canvas.setPointerCapture(e.pointerId);
+  swipes.set(e.pointerId, { x: e.clientX, y: e.clientY, side: players === 2 && e.clientX < innerWidth / 2 ? LEFT : RIGHT });
+});
+canvas.addEventListener('pointermove', e => {
+  const s = swipes.get(e.pointerId);
+  if (!s || state !== 'play') return;
+  const dx = e.clientX - s.x, dy = e.clientY - s.y;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 18) return;
+  game.snakes[s.side].steer(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? DIRS.Right : DIRS.Left) : (dy > 0 ? DIRS.Down : DIRS.Up));
+  s.x = e.clientX; s.y = e.clientY;
+});
+for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, e => swipes.delete(e.pointerId));
+addEventListener('blur', () => { if (state === 'play') show('pause'); });
+addEventListener('resize', resize);
+
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.04);
+  last = now;
+  if (state === 'play') { game.update(Math.max(0, dt)); if (game.winner !== null) show('over'); }
+  draw();
+  requestAnimationFrame(frame);
+}
+resize(); refreshMenu(); show('menu'); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
